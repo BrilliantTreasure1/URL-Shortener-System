@@ -17,7 +17,7 @@ export const options = {
 };
 
 export default function () {
-  const res = http.get('http://haproxy/1J9Mt4');
+  const res = http.get('http://gateway/1J9Mt4');
   check(res, {
     'status is 302': (r) => r.status === 302,
   });

@@ -1,5 +1,7 @@
 # 003 — Nginx Gateway High Availability with HAProxy
 
+> **Status: Historical / Rolled Back.** This document records an HAProxy + active/standby Nginx experiment. The performance environment was later rolled back to a single Nginx gateway (`gateway`) as the active runtime; see `performance/docker-compose.yml` and `performance/gateway/nginx.conf` for the current configuration.
+
 ## 1. Introduction
 
 The previous performance experiments focused on improving the URL resolve path and scaling `url-service` horizontally.
