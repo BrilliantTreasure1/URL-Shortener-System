@@ -87,10 +87,12 @@ At 7,000 RPS the P99 dropped from **1.76 s** with a single instance (`001`) to *
 ## Documentation
 
 - [`test_contract.md`](test_contract.md) — version under test and per-service resource limits
-- [`resolve/doc/001-resolve-performance-test.md`](resolve/doc/001-resolve-performance-test.md) —
+- [`doc/001-resolve-performance-test.md`](doc/001-resolve-performance-test.md) —
   single-instance baseline (1,000–7,000 RPS)
-- [`resolve/doc/002-resolve-performance-test.md`](resolve/doc/002-resolve-performance-test.md) —
+- [`doc/002-resolve-performance-test.md`](doc/002-resolve-performance-test.md) —
   horizontal scaling with Nginx (1,000–10,000 RPS)
+- [`doc/003-nginx-haproxy.md`](doc/003-nginx-haproxy.md) —
+  Nginx/HAProxy gateway HA experiment (historical/rolled back)
 
 ## Notes
 
