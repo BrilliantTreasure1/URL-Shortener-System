@@ -132,6 +132,7 @@ Everything is environment-driven and **degrades instead of failing fast** when a
 - **Startup ordering (Docker Compose)** — both services wait on the `rabbitmq` **healthcheck** (`</dev/tcp` + `rabbitmq-diagnostics ping`, `start_period: 45s`) so the compose-managed boot-race is avoided.
 - **Publish failures during resolve** are non-blocking: the redirect still succeeds, the event is dropped (loss is acceptable per design).
 - **Redis circuit breaker** — a failed cache operation trips a **30-second cooldown** (`redisReconnectCooldown`) that short-circuits further cache calls before auto re-enabling, preventing retry storms against a down cache.
+- **Resolve request coalescing** — in-process `singleflight` on cache miss (including Redis down / breaker open). Fast-path cache hits stay outside the flight. For one hot `short_code` on one instance, concurrent resolvers share **one** DB lookup and **one** Redis `SET`; each request still publishes its own `link.clicked` event. Across `N` replicas the cluster bound is `≤ N` queries, not `N×Q`. Negative lookups are **not** cached; a transient DB error is shared with the waiting batch.
 - **Database pool** — bounded (max-open 20 / max-idle 10 / lifetime 2m / idle 1m) so load queues in the app rather than saturating PostgreSQL; pool stats (`Open/InUse/Idle/WaitCount`) are logged periodically.
 - **Low-overhead logging** — only responses with status ≥ 400 are logged, keeping logging cost negligible under load.
 
@@ -448,6 +449,8 @@ Deliberate scope decisions and the next things worth building:
 4. **Migrations** — current DDL is app-start idempotent; adopt a versioned migration tool (golang-migrate) for many environments.
 5. **Dedupe persistence** — event id dedupe relies on the PK; would prefer an outbox pattern (transactional publish) for exactly-once windowed guarantees.
 6. **Report pagination/rollups** — `reports/overview` is point-in-time; hourly/daily rollup tables become useful at volume.
+7. **Resolve disable race** — a resolve leader may read an active link, a concurrent disable may persist inactivity and delete the cache key, then the leader may `SET` the stale active value until TTL. Coalescing does not change this; versioning or tombstones are out of scope.
+8. **Cluster-wide coalesce** — flights are per process. Exactly one DB query for a key across all replicas would need a distributed lock, which is out of scope.
 
 ---
 

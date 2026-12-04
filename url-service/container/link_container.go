@@ -1,19 +1,18 @@
 package container
 
 import (
-
 	"database/sql"
 	"time"
 
 	applicationLink "url-shortener/application/link"
 	controllerLink "url-shortener/controller/link"
-	repositoryLink "url-shortener/repository/link"
-	repositoryCache "url-shortener/repository/cache"
 	messagequeue "url-shortener/message-queue"
+	repositoryCache "url-shortener/repository/cache"
+	repositoryLink "url-shortener/repository/link"
 	"url-shortener/service/shortcode-generator"
 
-	"github.com/redis/go-redis/v9"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/redis/go-redis/v9"
 )
 
 type LinkContainer struct {
@@ -44,6 +43,7 @@ func NewLinkContainer(db *sql.DB, redisClient *redis.Client, rabbitMQConnection 
 		linkRepository,
 		linkCache,
 		queue,
+		applicationLink.NewSingleFlightCoalescer(),
 	)
 
 	resolveLinkController := controllerLink.NewResolveLinkController(
