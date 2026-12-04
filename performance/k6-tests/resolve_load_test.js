@@ -6,9 +6,9 @@ export const options = {
   scenarios: {
     resolve_load: {
       executor: 'constant-arrival-rate',
-      rate: 1000,
+      rate: 7000,
       timeUnit: '1s',
-      duration: '2m',
+      duration: '1m',
       preAllocatedVUs: 1000,
       maxVUs: 10000,
     },

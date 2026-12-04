@@ -141,7 +141,7 @@ services:
     image: grafana/k6:latest
     container_name: url-shortener-perf-k6
     volumes:
-      - ./resolve/resolve_load_test.js:/scripts/resolve_load_test.js
+      - ./k6-tests/resolve_load_test.js:/scripts/resolve_load_test.js:ro
     command: run /scripts/resolve_load_test.js
     depends_on:
       - gateway
