@@ -233,7 +233,7 @@ func TestResolveShortLink(t *testing.T) {
 				queue = tt.queue
 			}
 
-			uc := NewResolveShortLinkUseCase(tt.repo, cache, queue)
+			uc := NewResolveShortLinkUseCase(tt.repo, cache, queue, nil)
 
 			link, err := uc.ResolveShortLink(context.Background(), tt.shortCode)
 

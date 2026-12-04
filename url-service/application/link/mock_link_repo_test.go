@@ -1,11 +1,16 @@
 package link
 
 import (
+	"sync"
+	"time"
+
 	entities "url-shortener/entities/link"
 	linkRepo "url-shortener/repository/link"
 )
 
 type mockLinkRepo struct {
+	mu sync.Mutex
+
 	createLink   *entities.Link
 	createErr    error
 	calledCreate bool
@@ -15,8 +20,13 @@ type mockLinkRepo struct {
 	calledNext bool
 
 	findByShortCodeLink   *entities.Link
+	findByCode            map[string]*entities.Link
 	findByShortCodeErr    error
 	calledFindByShortCode bool
+	findCount             int
+	findDelay             time.Duration
+	findInFlight          int
+	findOverlap           bool
 
 	disableLink          *entities.Link
 	disableErr           error
@@ -44,8 +54,44 @@ func (m *mockLinkRepo) NextCodeValue() (int64, error) {
 }
 
 func (m *mockLinkRepo) FindByShortCode(shortCode string) (*entities.Link, error) {
+	m.mu.Lock()
 	m.calledFindByShortCode = true
-	return m.findByShortCodeLink, m.findByShortCodeErr
+	m.findCount++
+	m.findInFlight++
+	if m.findInFlight > 1 {
+		m.findOverlap = true
+	}
+	delay := m.findDelay
+	err := m.findByShortCodeErr
+	link := m.findByShortCodeLink
+	if m.findByCode != nil {
+		if found, ok := m.findByCode[shortCode]; ok {
+			link = found
+		}
+	}
+	m.mu.Unlock()
+
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+
+	m.mu.Lock()
+	m.findInFlight--
+	m.mu.Unlock()
+
+	return link, err
+}
+
+func (m *mockLinkRepo) overlappedFinds() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.findOverlap
+}
+
+func (m *mockLinkRepo) finds() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.findCount
 }
 
 func (m *mockLinkRepo) ListByUserID(userID int, offset int, limit int) ([]*entities.Link, int64, error) {
