@@ -1,6 +1,7 @@
 package link
 
 import (
+	"context"
 	"database/sql"
 	"time"
 
@@ -18,6 +19,7 @@ func NewLinkRepositoryPostgresql(db *sql.DB) *LinkRepositoryPostgresql {
 }
 
 func (r *LinkRepositoryPostgresql) Create(
+	ctx context.Context,
 	link *entities.Link,
 ) (*entities.Link, error) {
 
@@ -48,7 +50,8 @@ func (r *LinkRepositoryPostgresql) Create(
 		isActive    bool
 	)
 
-	err := r.db.QueryRow(
+	err := r.db.QueryRowContext(
+		ctx,
 		query,
 		link.UserID(),
 		link.OriginalURL(),
@@ -84,11 +87,11 @@ func (r *LinkRepositoryPostgresql) Create(
 	)
 }
 
-func (r *LinkRepositoryPostgresql) NextCodeValue() (int64, error) {
+func (r *LinkRepositoryPostgresql) NextCodeValue(ctx context.Context) (int64, error) {
 
 	var value int64
 
-	err := r.db.QueryRow(`SELECT nextval('link_code_seq')`).Scan(&value)
+	err := r.db.QueryRowContext(ctx, `SELECT nextval('link_code_seq')`).Scan(&value)
 	if err != nil {
 		return 0, err
 	}

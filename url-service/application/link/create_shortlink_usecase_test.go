@@ -1,6 +1,7 @@
 package link
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -118,7 +119,7 @@ func TestCreateShortLink(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			uc := NewCreateShortLinkUseCase(tt.gen, tt.repo)
 
-			link, err := uc.CreateShortLink(tt.userID, tt.url)
+			link, err := uc.CreateShortLink(context.Background(), tt.userID, tt.url)
 
 			if tt.wantErr == "" {
 				if err != nil {

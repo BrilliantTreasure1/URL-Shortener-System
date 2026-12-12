@@ -1,6 +1,7 @@
 package link
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -43,12 +44,12 @@ type mockLinkRepo struct {
 	callListLimit  int
 }
 
-func (m *mockLinkRepo) Create(l *entities.Link) (*entities.Link, error) {
+func (m *mockLinkRepo) Create(ctx context.Context, l *entities.Link) (*entities.Link, error) {
 	m.calledCreate = true
 	return m.createLink, m.createErr
 }
 
-func (m *mockLinkRepo) NextCodeValue() (int64, error) {
+func (m *mockLinkRepo) NextCodeValue(ctx context.Context) (int64, error) {
 	m.calledNext = true
 	return m.nextValue, m.nextErr
 }

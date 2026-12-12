@@ -47,7 +47,7 @@ func (cl *CreateLinkController) Create(c *gin.Context) {
 		return
 	}
 
-	link, err := cl.linkUsecase.CreateShortLink(userID, request.OriginalURL)
+	link, err := cl.linkUsecase.CreateShortLink(c.Request.Context(), userID, request.OriginalURL)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": err.Error(),
