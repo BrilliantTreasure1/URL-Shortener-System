@@ -12,19 +12,12 @@ import (
 )
 
 type CreateShortLinkUseCase struct {
-	shortCodeGenerator ShortCodeGenerator
-	linkRepo           linkRepo.LinkRepository
+	linkRepo linkRepo.LinkRepository
 }
 
-func NewCreateShortLinkUseCase(
-
-	shortCodeGenerator ShortCodeGenerator,
-	linkRepo linkRepo.LinkRepository,
-
-) *CreateShortLinkUseCase {
+func NewCreateShortLinkUseCase(linkRepo linkRepo.LinkRepository) *CreateShortLinkUseCase {
 	return &CreateShortLinkUseCase{
-		shortCodeGenerator: shortCodeGenerator,
-		linkRepo:           linkRepo,
+		linkRepo: linkRepo,
 	}
 }
 
@@ -44,40 +37,15 @@ func (c *CreateShortLinkUseCase) CreateShortLink(
 
 	tracer := otel.Tracer("url-shortener/link")
 
-	ctx, dbSeqSpan := tracer.Start(ctx, "db.next_code_value")
-	codeValue, err := c.linkRepo.NextCodeValue(ctx)
+	ctx, span := tracer.Start(ctx, "db.claim_code_and_create_link")
+	createdLink, err := c.linkRepo.CreateFromPool(ctx, userID, originalURL)
 	if err != nil {
-		dbSeqSpan.RecordError(err)
-		dbSeqSpan.SetStatus(codes.Error, err.Error())
-		dbSeqSpan.End()
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		span.End()
 		return nil, err
 	}
-	dbSeqSpan.End()
-
-	_, genSpan := tracer.Start(ctx, "shortcode.generate")
-	shortCode, err := c.shortCodeGenerator.GenerateUnique(codeValue, 5)
-	if err != nil {
-		genSpan.RecordError(err)
-		genSpan.SetStatus(codes.Error, err.Error())
-		genSpan.End()
-		return nil, err
-	}
-	genSpan.End()
-
-	link, err := entities.NewLink(nil, userID, originalURL, shortCode)
-	if err != nil {
-		return nil, err
-	}
-
-	ctx, dbCreateSpan := tracer.Start(ctx, "db.create_link")
-	createdLink, err := c.linkRepo.Create(ctx, link)
-	if err != nil {
-		dbCreateSpan.RecordError(err)
-		dbCreateSpan.SetStatus(codes.Error, err.Error())
-		dbCreateSpan.End()
-		return nil, err
-	}
-	dbCreateSpan.End()
+	span.End()
 
 	return createdLink, nil
 }
