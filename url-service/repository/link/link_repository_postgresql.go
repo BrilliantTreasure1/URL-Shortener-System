@@ -87,21 +87,90 @@ func (r *LinkRepositoryPostgresql) Create(
 	)
 }
 
-func (r *LinkRepositoryPostgresql) NextCodeValue(ctx context.Context) (int64, error) {
+func (r *LinkRepositoryPostgresql) CreateFromPool(
+	ctx context.Context,
+	userID int,
+	originalURL string,
+) (*entities.Link, error) {
 
-	var value int64
+	query := `
+		WITH claimed AS (
+			UPDATE short_code_pool
+			SET status = 'assigned',
+			    assigned_at = NOW()
+			WHERE code = (
+				SELECT code
+				FROM short_code_pool
+				WHERE status = 'available'
+				FOR UPDATE SKIP LOCKED
+				LIMIT 1
+			)
+			RETURNING code
+		)
+		INSERT INTO links (
+			user_id,
+			original_url,
+			short_code
+		)
+		SELECT $1, $2, code
+		FROM claimed
+		RETURNING
+			id,
+			user_id,
+			original_url,
+			short_code,
+			created_at,
+			expires_at,
+			is_active
+	`
 
-	err := r.db.QueryRowContext(ctx, `SELECT nextval('link_code_seq')`).Scan(&value)
+	var (
+		id            int
+		userIDDB      int
+		originalURLDB string
+		shortCode     string
+		createdAt     time.Time
+		expiresAt     sql.NullTime
+		isActive      bool
+	)
+
+	err := r.db.QueryRowContext(ctx, query, userID, originalURL).Scan(
+		&id,
+		&userIDDB,
+		&originalURLDB,
+		&shortCode,
+		&createdAt,
+		&expiresAt,
+		&isActive,
+	)
+	if err == sql.ErrNoRows {
+		return nil, ErrPoolExhausted
+	}
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 
-	return value, nil
+	var expiresAtPtr *time.Time
+	if expiresAt.Valid {
+		t := expiresAt.Time
+		expiresAtPtr = &t
+	}
+
+	return entities.NewLinkWithState(
+		&id,
+		userIDDB,
+		originalURLDB,
+		shortCode,
+		createdAt,
+		expiresAtPtr,
+		isActive,
+	)
 }
 
-	
 func (r *LinkRepositoryPostgresql) FindByShortCode(shortCode string) (*entities.Link, error) {
 
+	// Prefer the active assignment for this code. With reuse enabled, a code may
+	// have historical inactive rows; resolve must follow the current active one.
 	query := `
 		SELECT
 			id,
@@ -113,6 +182,8 @@ func (r *LinkRepositoryPostgresql) FindByShortCode(shortCode string) (*entities.
 			is_active
 		FROM links
 		WHERE short_code = $1
+		ORDER BY is_active DESC, id DESC
+		LIMIT 1
 	`
 
 	var (
@@ -254,9 +325,16 @@ func (r *LinkRepositoryPostgresql) ListByUserID(userID int, offset int, limit in
 
 func (r *LinkRepositoryPostgresql) DisableLink(userID int, shortCode string) (*entities.Link, error) {
 
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
 	query := `
 		UPDATE links
-		SET is_active = false
+		SET is_active = false,
+		    disabled_at = NOW()
 		WHERE user_id = $1 AND short_code = $2 AND is_active = true
 		RETURNING
 			id,
@@ -278,7 +356,7 @@ func (r *LinkRepositoryPostgresql) DisableLink(userID int, shortCode string) (*e
 		isActive    bool
 	)
 
-	err := r.db.QueryRow(query, userID, shortCode).Scan(
+	err = tx.QueryRow(query, userID, shortCode).Scan(
 		&id,
 		&userIDDB,
 		&originalURL,
@@ -289,10 +367,27 @@ func (r *LinkRepositoryPostgresql) DisableLink(userID int, shortCode string) (*e
 	)
 
 	if err == sql.ErrNoRows {
-		return r.handleDisableFallback(userID, shortCode)
+		return r.handleDisableFallbackTx(tx, userID, shortCode)
 	}
 
 	if err != nil {
+		return nil, err
+	}
+
+	// Move the code to cooldown in the same transaction. released_at marks the
+	// start of the cooldown window and is intentionally not reset on release.
+	_, err = tx.Exec(
+		`UPDATE short_code_pool
+		 SET status = 'cooldown',
+		     released_at = NOW()
+		 WHERE code = $1`,
+		shortCode,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 
@@ -313,7 +408,7 @@ func (r *LinkRepositoryPostgresql) DisableLink(userID int, shortCode string) (*e
 	)
 }
 
-func (r *LinkRepositoryPostgresql) handleDisableFallback(userID int, shortCode string) (*entities.Link, error) {
+func (r *LinkRepositoryPostgresql) handleDisableFallbackTx(tx *sql.Tx, userID int, shortCode string) (*entities.Link, error) {
 
 	query := `
 		SELECT
@@ -338,7 +433,7 @@ func (r *LinkRepositoryPostgresql) handleDisableFallback(userID int, shortCode s
 		isActive    bool
 	)
 
-	err := r.db.QueryRow(query, userID, shortCode).Scan(
+	err := tx.QueryRow(query, userID, shortCode).Scan(
 		&id,
 		&userIDDB,
 		&originalURL,

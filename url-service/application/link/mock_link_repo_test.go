@@ -16,9 +16,11 @@ type mockLinkRepo struct {
 	createErr    error
 	calledCreate bool
 
-	nextValue  int64
-	nextErr    error
-	calledNext bool
+	createFromPoolLink      *entities.Link
+	createFromPoolErr       error
+	calledCreateFromPool    bool
+	callCreateFromPoolUser  int
+	callCreateFromPoolURL   string
 
 	findByShortCodeLink   *entities.Link
 	findByCode            map[string]*entities.Link
@@ -49,9 +51,11 @@ func (m *mockLinkRepo) Create(ctx context.Context, l *entities.Link) (*entities.
 	return m.createLink, m.createErr
 }
 
-func (m *mockLinkRepo) NextCodeValue(ctx context.Context) (int64, error) {
-	m.calledNext = true
-	return m.nextValue, m.nextErr
+func (m *mockLinkRepo) CreateFromPool(ctx context.Context, userID int, originalURL string) (*entities.Link, error) {
+	m.calledCreateFromPool = true
+	m.callCreateFromPoolUser = userID
+	m.callCreateFromPoolURL = originalURL
+	return m.createFromPoolLink, m.createFromPoolErr
 }
 
 func (m *mockLinkRepo) FindByShortCode(shortCode string) (*entities.Link, error) {
