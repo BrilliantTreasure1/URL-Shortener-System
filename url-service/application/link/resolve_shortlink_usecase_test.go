@@ -56,13 +56,13 @@ func TestResolveShortLink(t *testing.T) {
 				),
 				hitFound: true,
 			},
-			queue:       &mockQueue{},
-			wantErr:     "",
+			queue:         &mockQueue{},
+			wantErr:       "",
 			wantShortCode: "abc123",
-			wantOrigURL: "https://cached.example.com",
-			wantUserID:  1,
-			wantSet:     false,
-			wantPublish: true,
+			wantOrigURL:   "https://cached.example.com",
+			wantUserID:    1,
+			wantSet:       false,
+			wantPublish:   true,
 		},
 		{
 			name:      "cached link unavailable falls back to db",
@@ -285,14 +285,15 @@ func TestResolveShortLink(t *testing.T) {
 					t.Errorf("expected queue.Publish called = %v, got %v", tt.wantPublish, tt.queue.calledPublish)
 				}
 				if tt.wantPublish {
-					assertClickPayload(t, tt.queue, tt.wantUserID, tt.shortCode, tt.wantOrigURL)
+					wantLinkID := 10
+					assertClickPayload(t, tt.queue, &wantLinkID, tt.wantUserID, tt.shortCode, tt.wantOrigURL)
 				}
 			}
 		})
 	}
 }
 
-func assertClickPayload(t *testing.T, q *mockQueue, wantUserID int, wantCode, wantURL string) {
+func assertClickPayload(t *testing.T, q *mockQueue, wantLinkID *int, wantUserID int, wantCode, wantURL string) {
 	t.Helper()
 
 	if q.routingKey != messagequeue.RoutingKeyLinkClicked {
@@ -306,6 +307,18 @@ func assertClickPayload(t *testing.T, q *mockQueue, wantUserID int, wantCode, wa
 
 	if event.EventID == "" {
 		t.Error("expected event_id to be set")
+	}
+	if wantLinkID == nil {
+		if event.LinkID != nil {
+			t.Errorf("expected link_id nil, got %v", *event.LinkID)
+		}
+	} else {
+		if event.LinkID == nil {
+			t.Fatal("expected link_id to be set, got nil")
+		}
+		if *event.LinkID != *wantLinkID {
+			t.Errorf("expected link_id %d, got %d", *wantLinkID, *event.LinkID)
+		}
 	}
 	if event.UserID != wantUserID {
 		t.Errorf("expected user_id %d, got %d", wantUserID, event.UserID)

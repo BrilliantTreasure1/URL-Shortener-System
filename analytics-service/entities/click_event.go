@@ -7,6 +7,7 @@ import (
 
 type ClickEvent struct {
 	eventID     string
+	linkID      *int
 	userID      int
 	shortCode   string
 	originalURL string
@@ -16,6 +17,7 @@ type ClickEvent struct {
 
 func NewClickEvent(
 	eventID string,
+	linkID *int,
 	userID int,
 	shortCode string,
 	originalURL string,
@@ -24,6 +26,10 @@ func NewClickEvent(
 
 	if eventID == "" {
 		return nil, errors.New("event id cannot be empty")
+	}
+
+	if linkID != nil && *linkID <= 0 {
+		return nil, errors.New("invalid link id")
 	}
 
 	if userID <= 0 {
@@ -40,6 +46,7 @@ func NewClickEvent(
 
 	return &ClickEvent{
 		eventID:     eventID,
+		linkID:      linkID,
 		userID:      userID,
 		shortCode:   shortCode,
 		originalURL: originalURL,
@@ -50,6 +57,10 @@ func NewClickEvent(
 
 func (c *ClickEvent) EventID() string {
 	return c.eventID
+}
+
+func (c *ClickEvent) LinkID() *int {
+	return c.linkID
 }
 
 func (c *ClickEvent) UserID() int {

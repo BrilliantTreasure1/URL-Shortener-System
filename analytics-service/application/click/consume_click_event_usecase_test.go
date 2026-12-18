@@ -11,10 +11,12 @@ import (
 
 func TestConsumeClickEvent(t *testing.T) {
 	genericErr := errors.New("repository failed")
+	linkID := 10
 
 	validPayload := func() []byte {
 		payload, _ := json.Marshal(clickDTO.LinkClickedEvent{
 			EventID:     "event-1",
+			LinkID:      &linkID,
 			UserID:      1,
 			ShortCode:   "abc123",
 			OriginalURL: "https://example.com",
@@ -23,6 +25,7 @@ func TestConsumeClickEvent(t *testing.T) {
 		return payload
 	}()
 
+	payloadWithoutLinkID := []byte(`{"event_id":"event-legacy","user_id":1,"short_code":"abc123","original_url":"https://example.com","clicked_at":"2026-09-11T10:00:00Z"}`)
 	invalidEntityPayload := []byte(`{"event_id":"event-2","user_id":0,"short_code":"abc123","original_url":"https://example.com","clicked_at":"2026-09-11T10:00:00Z"}`)
 
 	tests := []struct {
@@ -33,6 +36,7 @@ func TestConsumeClickEvent(t *testing.T) {
 		wantErrPayload  bool
 		wantRepoCalled  bool
 		wantEventID     string
+		wantLinkID      *int
 		wantUserID      int
 		wantShortCode   string
 		wantOriginalURL string
@@ -44,6 +48,19 @@ func TestConsumeClickEvent(t *testing.T) {
 			wantErr:         "",
 			wantRepoCalled:  true,
 			wantEventID:     "event-1",
+			wantLinkID:      &linkID,
+			wantUserID:      1,
+			wantShortCode:   "abc123",
+			wantOriginalURL: "https://example.com",
+		},
+		{
+			name:            "valid payload without link id (backward compat)",
+			payload:         payloadWithoutLinkID,
+			repo:            &mockClickRepo{saveResult: true},
+			wantErr:         "",
+			wantRepoCalled:  true,
+			wantEventID:     "event-legacy",
+			wantLinkID:      nil,
 			wantUserID:      1,
 			wantShortCode:   "abc123",
 			wantOriginalURL: "https://example.com",
@@ -69,6 +86,7 @@ func TestConsumeClickEvent(t *testing.T) {
 			wantErr:        "",
 			wantRepoCalled: true,
 			wantEventID:    "event-1",
+			wantLinkID:     &linkID,
 		},
 		{
 			name:           "repository error",
@@ -77,6 +95,7 @@ func TestConsumeClickEvent(t *testing.T) {
 			wantErr:        "repository failed",
 			wantRepoCalled: true,
 			wantEventID:    "event-1",
+			wantLinkID:     &linkID,
 		},
 	}
 
@@ -114,6 +133,18 @@ func TestConsumeClickEvent(t *testing.T) {
 				}
 				if tt.repo.savedEvent.EventID() != tt.wantEventID {
 					t.Errorf("expected event id %q, got %q", tt.wantEventID, tt.repo.savedEvent.EventID())
+				}
+				if tt.wantLinkID == nil {
+					if tt.repo.savedEvent.LinkID() != nil {
+						t.Errorf("expected link id nil, got %v", *tt.repo.savedEvent.LinkID())
+					}
+				} else {
+					if tt.repo.savedEvent.LinkID() == nil {
+						t.Fatal("expected link id to be set, got nil")
+					}
+					if *tt.repo.savedEvent.LinkID() != *tt.wantLinkID {
+						t.Errorf("expected link id %d, got %d", *tt.wantLinkID, *tt.repo.savedEvent.LinkID())
+					}
 				}
 				if tt.wantUserID != 0 && tt.repo.savedEvent.UserID() != tt.wantUserID {
 					t.Errorf("expected user id %d, got %d", tt.wantUserID, tt.repo.savedEvent.UserID())

@@ -137,6 +137,7 @@ func (r *ResolveShortLinkUseCase) publishClickEvent(ctx context.Context, link *e
 
 	payload, err := json.Marshal(linkDTO.LinkClickedEvent{
 		EventID:     uuid.NewString(),
+		LinkID:      link.Id(),
 		UserID:      link.UserID(),
 		ShortCode:   link.ShortCode(),
 		OriginalURL: link.OriginalURL(),

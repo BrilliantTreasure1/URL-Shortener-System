@@ -21,19 +21,21 @@ func (r *ClickEventRepositoryPostgresql) Save(clickEvent *entities.ClickEvent) (
 	query := `
 		INSERT INTO click_events (
 			event_id,
+			link_id,
 			user_id,
 			short_code,
 			original_url,
 			clicked_at,
 			consumed_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (event_id) DO NOTHING
 	`
 
 	result, err := r.db.Exec(
 		query,
 		clickEvent.EventID(),
+		clickEvent.LinkID(),
 		clickEvent.UserID(),
 		clickEvent.ShortCode(),
 		clickEvent.OriginalURL(),

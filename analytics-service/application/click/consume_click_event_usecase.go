@@ -30,6 +30,7 @@ func (c *ConsumeClickEventUseCase) Handle(payload []byte) error {
 
 	clickEvent, err := entities.NewClickEvent(
 		event.EventID,
+		event.LinkID,
 		event.UserID,
 		event.ShortCode,
 		event.OriginalURL,
