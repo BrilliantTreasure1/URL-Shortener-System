@@ -1,11 +1,12 @@
 # URL Shortener
 
-An **event-driven** URL shortening platform built in Go, split into two independent services that collaborate over a message broker:
+An **event-driven** URL shortening platform built in Go, split into independent services that collaborate over a shared PostgreSQL database and a message broker:
 
 - **`url-service`** — public HTTP/REST API: user auth, link CRUD, resolve + caching, and per-user click reporting.
 - **`analytics-service`** — background consumer that ingests click events from RabbitMQ and persists them for analytics.
+- **`shortcode-pool-service`** — background worker that pre-generates short codes and sweeps expired/cooldown codes.
 
-Both services share a single PostgreSQL database and talk to each other **only** through RabbitMQ — the analytics service exposes no HTTP surface.
+`url-service` and `analytics-service` communicate **only** through RabbitMQ. The pool worker and sweeper have no HTTP surface and interact only with PostgreSQL.
 
 ---
 
@@ -48,18 +49,21 @@ URL SHORTENER — DATA FLOW
     │                                                │
     │                                                ▼
     └─ GET /reports/overview  →  PostgreSQL  ◀── analytics-service (consumer)
-                                                        │
-                                                        ▼
-                                                  click_events table
+              ▲                                         │
+              │                                         ▼
+  shortcode-pool-service                           click_events table
+    ├─ generate (one-off) → INSERT short_code_pool
+    └─ sweep (interval)   → expire links / cooldown / release codes
 ```
 
 **Traffic flow at a glance**
 
 1. A user registers/logs in; every protected route requires a JWT (`Authorization: Bearer <token>`).
-2. Creating a link generates a short code (base-62 sequence counter + random suffix) and persists it.
-3. Resolving `GET /:short_code` checks the Redis cache first (fallback: DB), then 302-redirects and **publishes a `link.clicked` event**.
+2. Creating a link atomically claims a pre-generated code from `short_code_pool` and persists the link assignment.
+3. Resolving `GET /:short_code` checks the Redis cache first (fallback: DB), then 302-redirects and **publishes a `link.clicked` event** (including `link_id`).
 4. The analytics consumer declares the same topic exchange + queue, ingests the event, and upserts it into `click_events` (idempotent via event id).
 5. `GET /reports/overview` returns total/active links and total clicks in **one** aggregated SQL query — the report reads `click_events` directly because both services share the database.
+6. The pool sweeper expires timed-out links, moves codes to cooldown, and releases them back to `available` only when no active assignment exists.
 
 ---
 
@@ -84,11 +88,11 @@ URL SHORTENER — DATA FLOW
 
 ### `url-service` (port 8080)
 
-Public REST API. Owns `users`, `links`, and the `link_code_seq`; serves the click-report endpoint.
+Public REST API. Owns `users`/`links` schema and migrations (including `short_code_pool`), and serves the click-report endpoint.
 
 - **Auth:** registration (bcrypt-hashed passwords, unique email) and login (24h JWT).
-- **Link management:** create, paginated list, disable (invalidates the cache entry).
-- **Resolve:** Redis-first lookup, DB fallback, availability check (active + not expired), then **publish a click event**.
+- **Link management:** create (atomic claim from `short_code_pool`), paginated list, disable (invalidates cache and moves code to cooldown).
+- **Resolve:** Redis-first lookup, DB fallback, availability check (active + not expired), then **publish a click event** with `link_id`.
 - **Report:** one query aggregating total links, active links, and total clicks per user.
 
 ### `analytics-service` (no public port)
@@ -97,7 +101,16 @@ Single-responsibility worker that consumes `link.clicked` events and persists th
 
 - Declares the topic exchange and durable queue idempotently at startup.
 - Validates payloads into the `ClickEvent` entity; writes with **idempotent dedupe** (`ON CONFLICT (event_id) DO NOTHING`).
+- Stores `link_id` (nullable for backward compatibility with older payloads).
 - Graceful shutdown on `SIGINT`/`SIGTERM` via `signal.NotifyContext`.
+
+### `shortcode-pool-service` (no public port)
+
+Standalone worker for short-code pool management (separate Go module).
+
+- **`generate` (one-off):** generates fixed-length Base62 codes with `crypto/rand` and inserts them in batches (`ON CONFLICT (code) DO NOTHING`).
+- **`sweep` (long-running):** expires active links past `expires_at`, moves their codes to cooldown, and releases cooldown codes after the configured delay only when no active assignment exists.
+- Exits after generate; sweep runs once on startup, then on an interval and stops cleanly on `SIGINT`/`SIGTERM`.
 
 ---
 
@@ -108,7 +121,7 @@ Single-responsibility worker that consumes `link.clicked` events and persists th
 | Exchange        | `link.events` (topic, durable)                     |
 | Routing key     | `link.clicked`                                      |
 | Queue           | `link.clicks` (durable)                            |
-| Message model   | `link_clicked_event` DTO — `event_id`, `user_id`, `short_code`, `original_url`, `clicked_at` |
+| Message model   | `link_clicked_event` DTO — `event_id`, `link_id` (nullable), `user_id`, `short_code`, `original_url`, `clicked_at` |
 | Concurrency     | Single consumer goroutine at startup               |
 | Delivery        | `DeliveryMode: Persistent`, 1s publish timeout     |
 
@@ -163,27 +176,42 @@ links
   created_at    timestamptz  DEFAULT NOW()
   expires_at    timestamptz  nullable
   is_active     boolean      DEFAULT true
+  disabled_at   timestamptz  nullable
 
   INDEX idx_links_user_id (user_id)
+  PARTIAL UNIQUE idx_links_short_code_active_unique (short_code) WHERE is_active = true
+
+short_code_pool
+  code          varchar(64)  PK
+  status        varchar(16)        -- available | assigned | cooldown
+  generated_at  timestamptz  DEFAULT NOW()
+  assigned_at   timestamptz  nullable
+  released_at   timestamptz  nullable
+
+  PARTIAL INDEX idx_short_code_pool_available (code) WHERE status = 'available'
 
 click_events            -- written by analytics-service consumer
   event_id      varchar(36)  PK        -- idempotent dedupe
+  link_id       integer      nullable  -- assignment identity (nullable for backward compat)
   user_id       integer               -- no FK
   short_code    varchar(64)
   original_url  text
   clicked_at    timestamptz
   consumed_at   timestamptz  DEFAULT NOW()
 
+  INDEX idx_click_events_link_id (link_id)
   INDEX idx_click_events_user_id (user_id)
   INDEX idx_click_events_short_code (short_code)
 
-link_code_seq -- sequence driving the base-62 short-code counter
+link_code_seq -- legacy sequence kept in schema
 ```
 
-Additional objects:
+Additional objects / notes:
 
-- `link_code_seq` — sequence backing the base-62 short-code counter (`idx_links_user_id` on `links`).
-- `click_events` — **no FK** (deliberately decoupled from transactional core): `event_id VARCHAR(36) PRIMARY KEY`, `user_id`, `short_code`, `original_url`, `clicked_at`, `consumed_at`, with indexes `idx_click_events_user_id` and `idx_click_events_short_code`.
+- `short_code_pool` stores pre-generated codes. `url-service` claims one atomically on create; the sweeper moves codes through `assigned -> cooldown -> available`.
+- `links.short_code` remains unique only among active rows (`idx_links_short_code_active_unique`), so the same code can be reused for a future assignment after cooldown/release.
+- `click_events` — **no FK** (deliberately decoupled from transactional core). `link_id` identifies the link assignment; it is nullable to accept older payloads.
+- `link_code_seq` exists as a legacy object from the previous generation approach; the current create path uses `short_code_pool`.
 
 | Metric                                    | Query shape (per user)                                                      |
 |-------------------------------------------|-----------------------------------------------------------------------------|
@@ -200,9 +228,9 @@ All three aggregates are computed in **a single `SELECT`** with scalar subquerie
 ```
 .
 ├── deployment/
-│   └── docker-compose.yml        # Postgres + Redis + RabbitMQ + both services
+│   └── docker-compose.yml        # Postgres + Redis + RabbitMQ + url/analytics + pool worker/sweeper
 ├── performance/                  # isolated load-testing stack (compose project: url-shortener-perf)
-│   ├── docker-compose.yml        # 3× url-service + Nginx gateway + Jaeger + k6, resource-capped
+│   ├── docker-compose.yml        # 3× url-service + Nginx gateway + Jaeger + k6 + pool services, resource-capped
 │   ├── gateway/nginx.conf        # load balancer: upstream replicas, keepalive, access_log off
 │   ├── resolve/                  # k6 resolve load test + performance articles (doc/)
 │   └── test_contract.md          # version under test + per-service resource table
@@ -222,17 +250,26 @@ All three aggregates are computed in **a single `SELECT`** with scalar subquerie
 │   ├── message-queue/            # RabbitMQ publisher + interface
 │   ├── middleware/               # JWT auth middleware
 │   ├── repository/               # cache/ (Redis), link/, report/, user/ (Postgres)
-│   └── service/                  # shortcode-generator (base-62 + CSPRNG suffix)
-└── analytics-service/            # module: analytics-service
-    ├── main.go                   # consumer runner + handler wiring + graceful shutdown
+│   └── service/                  # legacy shortcode-generator (kept; create path uses pool)
+├── analytics-service/            # module: analytics-service
+│   ├── main.go                   # consumer runner + handler wiring + graceful shutdown
+│   ├── Dockerfile
+│   ├── application/click/        # ConsumeClickEvent use case (+ dto/)
+│   ├── config/                   # DB + RabbitMQ (same retry policy)
+│   ├── container/                # manual DI
+│   ├── database/                 # click_events migration
+│   ├── entities/                 # ClickEvent domain object
+│   ├── message-queue/            # RabbitMQ consumer + interfaces & constants
+│   └── repository/click-event/   # idempotent Postgres writer
+└── shortcode-pool-service/       # module: shortcode-pool-service
+    ├── main.go                   # generate/sweep worker entrypoint
     ├── Dockerfile
-    ├── application/click/        # ConsumeClickEvent use case (+ dto/)
-    ├── config/                   # DB + RabbitMQ (same retry policy)
-    ├── container/                # manual DI
-    ├── database/                 # click_events migration
-    ├── entities/                 # ClickEvent domain object
-    ├── message-queue/            # RabbitMQ consumer + interfaces & constants
-    └── repository/click-event/   # idempotent Postgres writer
+    ├── config/                   # DB + pool mode/size/interval/cooldown config
+    ├── database/                 # DB connection
+    ├── application/              # generate/sweep use cases
+    ├── repository/               # pool SQL operations
+    ├── service/                  # Base62 random code generator
+    └── README.md                 # service-specific docs
 ```
 
 ---
@@ -295,13 +332,19 @@ All settings come from environment variables, with sane local defaults.
 
 | Service          | Variable        | Default             | Notes                          |
 |------------------|-----------------|---------------------|--------------------------------|
-| both             | `JWT_SECRET`    | `your-secret-key`   | **must change in production**  |
-| url-service      | `PGUSER/PGPASSWORD/PGHOST/PGPORT/PGDATABASE` | `postgres/postgres/localhost/5432/test_api` | pgx DSN |
-| url-service      | `REDISHOST/REDISPORT/REDISPASSWORD` | `localhost/6379/redis` | — |
-| both             | `RABBITMQUSER/RABBITMQPASSWORD/RABBITMQHOST/RABBITMQPORT/RABBITMQVHOST` | `guest/guest/localhost/5672/` | retry 15×3s |
+| url-service      | `JWT_SECRET`    | `your-secret-key`   | **must change in production**  |
+| url-service / analytics-service / shortcode-pool-service | `PGUSER/PGPASSWORD/PGHOST/PGPORT/PGDATABASE` | `postgres/postgres/localhost/5432/test_api` | PostgreSQL connection |
+| url-service      | `REDISHOST/REDISPORT/REDISPASSWORD` | `localhost/6379/redis` | optional cache |
+| url-service / analytics-service | `RABBITMQUSER/RABBITMQPASSWORD/RABBITMQHOST/RABBITMQPORT/RABBITMQVHOST` | `guest/guest/localhost/5672/` | retry 15×3s |
 | url-service      | `CACHETTL`      | `3600` (seconds)    | resolve-cache TTL              |
 | url-service      | `OTEL_OTLP_ENDPOINT` | `http://localhost:4318/v1/traces` | OTLP/HTTP trace export (optional) |
 | url-service      | `OTEL_SERVICE_NAME`  | `url-service`       | `service.name` trace resource  |
+| shortcode-pool-service | `POOL_MODE` / `-mode` | `generate` | `generate` or `sweep` |
+| shortcode-pool-service | `POOL_GENERATE_COUNT` / `-count` | `1000000` | codes to generate per run |
+| shortcode-pool-service | `POOL_CODE_LENGTH` / `-length` | `6` | fixed short-code length |
+| shortcode-pool-service | `POOL_BATCH_SIZE` / `-batch` | `10000` | insert batch size |
+| shortcode-pool-service | `POOL_SWEEP_INTERVAL` / `-interval` | `5m` | sweep interval |
+| shortcode-pool-service | `POOL_RELEASE_COOLDOWN` / `-cooldown` | `168h` | cooldown before reuse |
 
 ---
 
@@ -323,10 +366,17 @@ Containers orchestrated:
 | `rabbitmq`                   | `rabbitmq:3-management` | `5672` (AMQP), `15672` (Management UI) |
 | `url-service`                | built from `url-service/Dockerfile` | `8080`               |
 | `analytics-service`          | built from `analytics-service/Dockerfile` | — (no exposed port) |
+| `pool-worker`                | built from `shortcode-pool-service/Dockerfile` | — (one-off, exits) |
+| `shortcode-sweeper`          | built from `shortcode-pool-service/Dockerfile` | — (long-running) |
 
 Compose creds: Postgres `postgres/postgres` (DB `test_api`), Redis password `redis`, RabbitMQ `rabbitmq/rabbitmq` (management UI at `http://localhost:15672`).
 
 > **Why the RabbitMQ healthcheck matters:** both services bind to RabbitMQ at startup. If `depends_on` only waited for container start, they could dial before the broker exposes its AMQP listener, hit the ~15-attempt retry window, and permanently degrade. The healthcheck (`</dev/tcp` probe + `rabbitmq-diagnostics ping`, `start_period: 45s`) guarantees a ready broker before either service resolves.
+
+> **Pool bootstrap:** `pool-worker` runs once and generates short codes (`-count=1000000` by default). Create-link requests fail with `short code pool exhausted` until codes are available. To generate more codes manually:
+> ```bash
+> docker compose -f deployment/docker-compose.yml run --rm pool-worker
+> ```
 
 Services are built as **static binaries in scratch-like `alpine:3.21` images** via multi-stage Dockerfiles (`CGO_ENABLED=0`).
 
@@ -334,6 +384,9 @@ Services are built as **static binaries in scratch-like `alpine:3.21` images** v
 
 ```bash
 export BASE=http://localhost:8080
+
+# Ensure the one-off pool worker has finished generating codes.
+# docker compose -f deployment/docker-compose.yml logs pool-worker
 
 curl -s -X POST $BASE/users/register \
   -H 'Content-Type: application/json' \
@@ -352,6 +405,8 @@ curl -s  $BASE/reports/overview -H "Authorization: Bearer $TOKEN"
 # {"total_links":1,"active_links":1,"total_clicks":1}  (once the consumer persists the event)
 ```
 
+If `POST /links` returns `short code pool exhausted`, wait for `pool-worker` to finish or run it manually.
+
 ---
 
 ## Performance
@@ -359,7 +414,9 @@ curl -s  $BASE/reports/overview -H "Authorization: Bearer $TOKEN"
 The services are load-tested in an **isolated, containerized stack** under `performance/`
 (compose project `url-shortener-perf`), so benchmark runs never touch development data. The
 current setup runs **three `url-service` replicas behind an Nginx load balancer**, with k6 as the
-load generator and Jaeger for request tracing.
+load generator and Jaeger for request tracing. The stack also includes `pool-worker` (one-off
+code generation) and `shortcode-sweeper` (cooldown/release), because create-link depends on the
+pre-generated pool.
 
 ```text
 k6  →  Nginx gateway (:8081)  →  url-service ×3  →  PostgreSQL / Redis
@@ -391,6 +448,9 @@ docker compose up -d --build --scale url-service=3
 docker compose run --rm k6
 ```
 
+> Make sure `pool-worker` has completed before create-link load scenarios. The performance compose
+> currently starts k6 independently, so for create-heavy tests run/gate generation first if needed.
+
 Jaeger UI: <http://localhost:16686> · Through the load balancer: <http://localhost:8081>
 
 ### Further reading
@@ -408,17 +468,17 @@ reproduce them.
 
 ## Local Development & Testing
 
-Both modules target Go 1.25 locally; commands are run from each service directory.
+All modules target Go 1.25 locally; commands are run from each service directory.
 
 ```bash
-cd url-service        # or analytics-service
-GOTOOLCHAIN=go1.25.0 go build ./...   # vet
+cd url-service        # or analytics-service / shortcode-pool-service
+GOTOOLCHAIN=go1.25.0 go build ./...
 GOTOOLCHAIN=go1.25.0 go vet ./...
 GOTOOLCHAIN=go1.25.0 go test ./...
 ```
 
 - Use cases are unit-tested with **hand-rolled mocks** (no mockgen/stretchr): e.g. `mock_link_repo_test.go`, `mock_link_cache_test.go`, `mock_click_repo_test.go`, `mock_report_repo_test.go`.
-- Covered today: create/resolve/list/disable link use cases, click-event consuming (valid/invalid/duplicate/repo-error), report overview, and the RabbitMQ publisher (nil-connection → `ErrQueueUnavailable`).
+- Covered today: create/resolve/list/disable link use cases, click-event consuming (valid/invalid/duplicate/repo-error), report overview, RabbitMQ publisher (nil-connection → `ErrQueueUnavailable`), and shortcode-pool generate/sweep use cases.
 
 > `GOTOOLCHAIN=go1.25.0` pins against a cached toolchain when the default Go on the machine is older.
 
@@ -427,6 +487,7 @@ GOTOOLCHAIN=go1.25.0 go test ./...
 ## Documentation
 
 - [README](readme.md) — architecture, API reference, and project conventions (this document).
+- [Shortcode pool service](shortcode-pool-service/README.md) — generate/sweep worker behavior and configuration.
 - [Performance testing](performance/README.md) — reproducible load-testing setup and baselines.
   - [Test contract](performance/test_contract.md) — version under test + resource budget.
   - [001 — single-instance baseline](performance/resolve/doc/001-resolve-performance-test.md).
@@ -451,6 +512,8 @@ Deliberate scope decisions and the next things worth building:
 6. **Report pagination/rollups** — `reports/overview` is point-in-time; hourly/daily rollup tables become useful at volume.
 7. **Resolve disable race** — a resolve leader may read an active link, a concurrent disable may persist inactivity and delete the cache key, then the leader may `SET` the stale active value until TTL. Coalescing does not change this; versioning or tombstones are out of scope.
 8. **Cluster-wide coalesce** — flights are per process. Exactly one DB query for a key across all replicas would need a distributed lock, which is out of scope.
+9. **Pool operations** — pool generation is manual/one-off by default (`pool-worker`), and create fails when the pool is exhausted. Add pool-size monitoring/alerts and an automated top-up strategy.
+10. **Link-level analytics** — `link_id` is now propagated and stored in `click_events`, but reporting is still per-user aggregate. Add per-link/per-assignment analytics and backfill strategy for legacy rows where `link_id` is null.
 
 ---
 
