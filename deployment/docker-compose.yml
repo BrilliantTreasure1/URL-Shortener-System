@@ -98,6 +98,46 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  pool-worker:
+    build:
+      context: ../shortcode-pool-service
+    container_name: url-shortener-pool-worker
+    environment:
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: test_api
+      PGSSLMODE: disable
+    # Default: one-off pool generation. Override command for sweep later, e.g.
+    # command: ["-mode=sweep", "-interval=5m", "-cooldown=168h"]
+    command: ["-mode=generate", "-count=1000000", "-length=6", "-batch=10000"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      url-service:
+        condition: service_started
+    restart: "no"
+
+  shortcode-sweeper:
+    build:
+      context: ../shortcode-pool-service
+    container_name: url-shortener-shortcode-sweeper
+    environment:
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: test_api
+      PGSSLMODE: disable
+    command: ["-mode=sweep", "-interval=5m", "-cooldown=168h"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      url-service:
+        condition: service_started
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   redis_data:
